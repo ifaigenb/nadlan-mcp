@@ -93,6 +93,13 @@ class TestIsSameBuilding:
         address2 = "דיזנגוף 50 תל אביב"
         assert is_same_building(address1, address2) is True
 
+    def test_govmap_hebrew_street_and_decimal_house_number_match(self):
+        """Govmap's 'הלילך 15.0' matches a user search for 'לילך 15 נתניה'."""
+        assert is_same_building(
+            "\u05dc\u05d9\u05dc\u05da 15 \u05e0\u05ea\u05e0\u05d9\u05d4",
+            "\u05d4\u05dc\u05d9\u05dc\u05da 15.0",
+        )
+
     def test_case_sensitive_matching(self):
         """Test address matching is case sensitive for street names."""
         address1 = "Dizengoff 50 Tel Aviv"

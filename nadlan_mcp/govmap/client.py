@@ -6,10 +6,11 @@ Israeli government's Govmap API to retrieve property deals, market trends,
 and real estate information.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 import requests
 
@@ -100,6 +101,66 @@ class GovmapClient:
     def _extract_floor_number(self, floor_str: str) -> Optional[int]:
         """Extract numeric floor number from Hebrew floor description."""
         return utils.extract_floor_number(floor_str)
+
+    @staticmethod
+    def _parse_deal_date_filter(date_value: str, *, end_of_month: bool = False) -> date:
+        """Parse a public API date-filter value into a calendar date.
+
+        Govmap's detail endpoints currently return invalid data (or HTTP 500) when
+        their date parameters are supplied.  We therefore fetch the public result
+        unfiltered and apply the requested date window locally.
+        """
+        if not isinstance(date_value, str) or not date_value:
+            raise ValueError(
+                "date must use YYYY-MM, YYYY-MM-DD, or a Unix timestamp in milliseconds"
+            )
+
+        if date_value.isdigit():
+            return datetime.fromtimestamp(int(date_value) / 1000, tz=timezone.utc).date()
+
+        try:
+            if len(date_value) == 7:
+                parsed = datetime.strptime(date_value, "%Y-%m").date()
+                if end_of_month:
+                    next_month = (parsed.replace(day=28) + timedelta(days=4)).replace(day=1)
+                    return next_month - timedelta(days=1)
+                return parsed
+            return datetime.strptime(date_value, "%Y-%m-%d").date()
+        except ValueError as exc:
+            raise ValueError(
+                "date must use YYYY-MM, YYYY-MM-DD, or a Unix timestamp in milliseconds"
+            ) from exc
+
+    @classmethod
+    def _filter_deals_by_date_range(
+        cls,
+        deals: List[Deal],
+        start_date: Optional[str],
+        end_date: Optional[str],
+    ) -> List[Deal]:
+        """Apply optional inclusive date bounds after parsing Govmap deals."""
+        start_bound = cls._parse_deal_date_filter(start_date) if start_date else None
+        end_bound = cls._parse_deal_date_filter(end_date, end_of_month=True) if end_date else None
+        return [
+            deal
+            for deal in deals
+            if (start_bound is None or deal.deal_date >= start_bound)
+            and (end_bound is None or deal.deal_date <= end_bound)
+        ]
+
+    def _metadata_matches_address(self, search_address: str, metadata: Dict[str, Any]) -> bool:
+        """Return whether a radius-result metadata row identifies the searched building."""
+        street = metadata.get("streetNameHeb") or metadata.get("streetNameEng") or ""
+        house_number = str(metadata.get("houseNum") or metadata.get("houseNumber") or "")
+        if house_number.endswith(".0"):
+            house_number = house_number[:-2]
+        candidate_address = f"{street} {house_number}".strip().lower()
+        return self._is_same_building(search_address.lower().strip(), candidate_address)
+
+    @staticmethod
+    def _real_estate_request_headers() -> Dict[str, str]:
+        """Match the tracing headers sent by Govmap's public web client."""
+        return {"X-Trace-Id": uuid4().hex, "X-User-Id": ""}
 
     # Core API methods
     def autocomplete_address(self, search_text: str) -> AutocompleteResponse:
@@ -332,9 +393,10 @@ class GovmapClient:
         Args:
             polygon_id: The ID of the lot's polygon
             limit: Maximum number of deals to return (default: 10)
-            start_date: Start date for search in 'YYYY-MM' format
-            end_date: End date for search in 'YYYY-MM' format
-            deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+            start_date: Start date for search in YYYY-MM or YYYY-MM-DD format
+            end_date: End date for search in YYYY-MM or YYYY-MM-DD format
+            deal_type: Requested deal type (currently not applied; Govmap's public
+                detail endpoint fails when this filter is sent)
 
         Returns:
             List of Deal models for the street
@@ -354,11 +416,10 @@ class GovmapClient:
 
         url = f"{self.base_url}/real-estate/street-deals/{polygon_id}"
 
-        params = {"limit": limit, "dealType": deal_type}
-        if start_date:
-            params["startDate"] = start_date
-        if end_date:
-            params["endDate"] = end_date
+        # Govmap currently returns HTTP 500 for dealType and unreliable empty
+        # results for date parameters. Fetch the documented unfiltered response;
+        # date filtering below keeps the caller's time window correct.
+        params = {"limit": limit, "offset": 0}
 
         # Retry logic with exponential backoff
         for attempt in range(self.config.max_retries + 1):
@@ -366,10 +427,15 @@ class GovmapClient:
                 self._rate_limit()
 
                 logger.info(
-                    f"Getting street deals for polygon: {polygon_id}, dealType: {deal_type} (attempt {attempt + 1}/{self.config.max_retries + 1})"
+                    f"Getting street deals for polygon: {polygon_id} (attempt {attempt + 1}/{self.config.max_retries + 1})"
                 )
                 timeout = (self.config.connect_timeout, self.config.read_timeout)
-                response = self.session.get(url, params=params, timeout=timeout)
+                response = self.session.get(
+                    url,
+                    params=params,
+                    headers=self._real_estate_request_headers(),
+                    timeout=timeout,
+                )
                 response.raise_for_status()
 
                 data = response.json()
@@ -396,7 +462,14 @@ class GovmapClient:
                         logger.warning(f"Failed to parse deal: {e}. Skipping deal.")
                         continue
 
-                return deals
+                if deal_type:
+                    logger.warning(
+                        "Govmap dealType=%s is not applied: its public detail endpoint returns HTTP 500. "
+                        "Returning all deal types.",
+                        deal_type,
+                    )
+                filtered_deals = self._filter_deals_by_date_range(deals, start_date, end_date)
+                return sorted(filtered_deals, key=lambda deal: deal.deal_date, reverse=True)
 
             except (requests.RequestException, requests.Timeout) as e:
                 if attempt < self.config.max_retries:
@@ -430,9 +503,10 @@ class GovmapClient:
         Args:
             polygon_id: The ID of the lot's polygon
             limit: Maximum number of deals to return (default: 10)
-            start_date: Start date for search in 'YYYY-MM' format
-            end_date: End date for search in 'YYYY-MM' format
-            deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+            start_date: Start date for search in YYYY-MM or YYYY-MM-DD format
+            end_date: End date for search in YYYY-MM or YYYY-MM-DD format
+            deal_type: Requested deal type (currently not applied; Govmap's public
+                detail endpoint fails when this filter is sent)
 
         Returns:
             List of Deal models in the neighborhood
@@ -452,11 +526,9 @@ class GovmapClient:
 
         url = f"{self.base_url}/real-estate/neighborhood-deals/{polygon_id}"
 
-        params = {"limit": limit, "dealType": deal_type}
-        if start_date:
-            params["startDate"] = start_date
-        if end_date:
-            params["endDate"] = end_date
+        # See get_street_deals(): public Govmap filtering parameters currently
+        # break this endpoint, so dates are filtered after the response is parsed.
+        params = {"limit": limit, "offset": 0}
 
         # Retry logic with exponential backoff
         for attempt in range(self.config.max_retries + 1):
@@ -464,10 +536,15 @@ class GovmapClient:
                 self._rate_limit()
 
                 logger.info(
-                    f"Getting neighborhood deals for polygon: {polygon_id}, dealType: {deal_type} (attempt {attempt + 1}/{self.config.max_retries + 1})"
+                    f"Getting neighborhood deals for polygon: {polygon_id} (attempt {attempt + 1}/{self.config.max_retries + 1})"
                 )
                 timeout = (self.config.connect_timeout, self.config.read_timeout)
-                response = self.session.get(url, params=params, timeout=timeout)
+                response = self.session.get(
+                    url,
+                    params=params,
+                    headers=self._real_estate_request_headers(),
+                    timeout=timeout,
+                )
                 response.raise_for_status()
 
                 data = response.json()
@@ -494,7 +571,14 @@ class GovmapClient:
                         logger.warning(f"Failed to parse deal: {e}. Skipping deal.")
                         continue
 
-                return deals
+                if deal_type:
+                    logger.warning(
+                        "Govmap dealType=%s is not applied: its public detail endpoint returns HTTP 500. "
+                        "Returning all deal types.",
+                        deal_type,
+                    )
+                filtered_deals = self._filter_deals_by_date_range(deals, start_date, end_date)
+                return sorted(filtered_deals, key=lambda deal: deal.deal_date, reverse=True)
 
             except (requests.RequestException, requests.Timeout) as e:
                 if attempt < self.config.max_retries:
@@ -534,7 +618,8 @@ class GovmapClient:
             radius: Search radius in meters (default: 50). Deals beyond this radius are filtered out,
                    EXCEPT same-building deals which are always included regardless of distance.
             max_deals: Maximum number of deals to return (default: 100)
-            deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+            deal_type: Requested deal type. Govmap currently cannot apply this
+                filter through its public detail endpoint, so results include all types.
 
         Returns:
             List of Deal models found within radius meters of the address, with same building deals
@@ -618,6 +703,11 @@ class GovmapClient:
 
                 polygon_id_str = str(polygon_id)
 
+                try:
+                    deal_count = int(metadata.get("dealscount") or 0)
+                except (TypeError, ValueError):
+                    deal_count = 0
+
                 # Extract polygon center coordinates (use shape if available, fallback to search point)
                 # Most polygon metadata includes shape which can be parsed for center
                 # For now, use metadata coordinates if available, otherwise estimate
@@ -640,14 +730,24 @@ class GovmapClient:
                     polygon_dict[polygon_id_str] = {
                         "polygon_id": polygon_id_str,
                         "distance": distance,
+                        "deal_count": deal_count,
                         "metadata": metadata,
                     }
 
             # Convert dict to list
             polygon_metadata_list = list(polygon_dict.values())
 
-            # Sort polygons by distance (closest first)
-            polygon_metadata_list.sort(key=lambda x: x["distance"])
+            # Radius metadata has no geometry in current Govmap responses, which
+            # otherwise leaves every record tied at distance=0.  Prefer the row
+            # whose street and house number match the searched address before
+            # applying the distance tie-breaker.
+            polygon_metadata_list.sort(
+                key=lambda item: (
+                    not self._metadata_matches_address(search_address_normalized, item["metadata"]),
+                    item["distance"],
+                    -item["deal_count"],
+                )
+            )
             logger.info(
                 f"Found {len(polygon_metadata_list)} unique polygon IDs, sorted by distance"
             )
@@ -661,8 +761,8 @@ class GovmapClient:
             # Step 3: Calculate date range
             end_date = datetime.now()
             start_date = end_date - timedelta(days=years_back * 365)
-            start_date_str = start_date.strftime("%Y-%m")
-            end_date_str = end_date.strftime("%Y-%m")
+            start_date_str = start_date.strftime("%Y-%m-%d")
+            end_date_str = end_date.strftime("%Y-%m-%d")
 
             # Step 4: Get street and neighborhood deals for each polygon (sorted by distance)
             # Prioritize: same building (0) > street deals (1) > neighborhood deals (2)
@@ -671,6 +771,8 @@ class GovmapClient:
             street_deals = []
             neighborhood_deals = []
             seen_deals = set()  # For deduplication
+            polygon_errors = []
+            successful_polygon_queries = 0
 
             for polygon_meta in polygon_metadata_list:
                 polygon_id = polygon_meta["polygon_id"]
@@ -693,9 +795,10 @@ class GovmapClient:
 
                 try:
                     # Get street deals first (higher priority)
+                    detail_limit = min(1000, max(100, max_deals))
                     current_street_deals = self.get_street_deals(
                         polygon_id,
-                        limit=max(1, max_deals // 2),  # Allocate more to street deals (min 1)
+                        limit=detail_limit,
                         start_date=start_date_str,
                         end_date=end_date_str,
                         deal_type=deal_type,
@@ -707,13 +810,13 @@ class GovmapClient:
                     if len(street_deals) < max_deals // 2:
                         current_neighborhood_deals = self.get_neighborhood_deals(
                             polygon_id,
-                            limit=max(
-                                1, max_deals // 4
-                            ),  # Allocate less to neighborhood deals (min 1)
+                            limit=detail_limit,
                             start_date=start_date_str,
                             end_date=end_date_str,
                             deal_type=deal_type,
                         )
+
+                    successful_polygon_queries += 1
 
                     # Process street deals and separate building deals
                     for deal in current_street_deals:
@@ -794,7 +897,13 @@ class GovmapClient:
 
                 except Exception as e:
                     logger.warning(f"Error processing polygon {polygon_id}: {e}")
+                    polygon_errors.append(f"{polygon_id}: {e}")
                     continue
+
+            if polygon_metadata_list and not successful_polygon_queries:
+                raise requests.RequestException(
+                    "Unable to retrieve deals for any nearby polygon. " + "; ".join(polygon_errors)
+                )
 
             # Step 5: Combine and prioritize: building deals first, then street, then neighborhood
             all_deals = building_deals + street_deals + neighborhood_deals
@@ -834,18 +943,10 @@ class GovmapClient:
             if len(all_deals) > max_deals:
                 all_deals = all_deals[:max_deals]
 
-            # Add deal type metadata for clarity
-            # Note: price_per_sqm is now a computed field on the Deal model
-            for deal in all_deals:
-                deal.deal_type = deal_type
-                deal.deal_type_description = (
-                    "first_hand_new" if deal_type == 1 else "second_hand_used"
-                )
-
             logger.info(
                 f"Found {len(all_deals)} total deals for address: {address} "
                 f"(Building: {len(building_deals)}, Street: {len(street_deals)}, Neighborhood: {len(neighborhood_deals)}) "
-                f"[{all_deals[0].deal_type_description if all_deals else 'N/A'}]"
+                "(all deal types; Govmap dealType filtering is currently unavailable)"
             )
             return all_deals
 

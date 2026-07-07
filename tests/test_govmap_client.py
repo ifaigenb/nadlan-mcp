@@ -192,6 +192,35 @@ class TestGovmapClient:
         assert result[0].asset_area == 100
         assert result[0].price_per_sqm == 10000.0  # Computed field
         mock_session.get.assert_called_once()
+        _, kwargs = mock_session.get.call_args
+        assert kwargs["params"] == {"limit": 10, "offset": 0}
+        assert len(kwargs["headers"]["X-Trace-Id"]) == 32
+        assert kwargs["headers"]["X-User-Id"] == ""
+
+    @patch("requests.Session")
+    def test_get_street_deals_filters_dates_locally_and_sorts_newest_first(
+        self, mock_session_class
+    ):
+        """Dates remain correct without sending the Govmap parameters that return empty results."""
+        mock_response = Mock()
+        mock_response.json.return_value = {
+            "data": [
+                {"objectid": 1, "dealAmount": 1000000, "dealDate": "2023-06-30"},
+                {"objectid": 2, "dealAmount": 1200000, "dealDate": "2023-07-15"},
+                {"objectid": 3, "dealAmount": 1400000, "dealDate": "2023-08-01"},
+            ]
+        }
+        mock_response.raise_for_status.return_value = None
+        mock_session = Mock()
+        mock_session.get.return_value = mock_response
+        mock_session_class.return_value = mock_session
+
+        client = GovmapClient()
+        result = client.get_street_deals("123-456", start_date="2023-06", end_date="2023-08")
+
+        _, kwargs = mock_session.get.call_args
+        assert kwargs["params"] == {"limit": 10, "offset": 0}
+        assert [deal.objectid for deal in result] == [3, 2, 1]
 
     @patch("requests.Session")
     def test_get_neighborhood_deals_success(self, mock_session_class):
@@ -226,6 +255,8 @@ class TestGovmapClient:
         assert result[0].asset_area == 120
         assert result[0].price_per_sqm == round(2000000 / 120, 2)
         mock_session.get.assert_called_once()
+        _, kwargs = mock_session.get.call_args
+        assert kwargs["params"] == {"limit": 10, "offset": 0}
 
     @patch("nadlan_mcp.govmap.client.GovmapClient.get_neighborhood_deals")
     @patch("nadlan_mcp.govmap.client.GovmapClient.get_street_deals")
@@ -300,6 +331,134 @@ class TestGovmapClient:
         assert hasattr(result[0], "priority")
         assert hasattr(result[1], "priority")
         assert result[0].priority <= result[1].priority  # Lower priority comes first
+
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_neighborhood_deals", return_value=[])
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_street_deals", return_value=[])
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_deals_by_radius")
+    @patch("nadlan_mcp.govmap.client.GovmapClient.autocomplete_address")
+    def test_find_recent_deals_prioritizes_exact_building_polygon(
+        self, mock_autocomplete, mock_radius, mock_street, _mock_neighborhood
+    ):
+        """A matching address metadata row is queried before arbitrary radius rows."""
+        mock_autocomplete.return_value = AutocompleteResponse(
+            resultsCount=1,
+            results=[
+                AutocompleteResult(
+                    text="לילך 15 נתניה",
+                    id="address-1",
+                    type="address",
+                    coordinates=CoordinatePoint(longitude=3878651.6, latitude=3799025.6),
+                )
+            ],
+        )
+        mock_radius.return_value = [
+            {"polygon_id": "nearby-but-not-exact", "streetNameHeb": "הדס", "houseNum": "1.0"},
+            {"polygon_id": "exact-lilach-15", "streetNameHeb": "לילך", "houseNum": "15.0"},
+        ]
+
+        client = GovmapClient(GovmapConfig(max_polygons_to_query=1))
+        assert client.find_recent_deals_for_address("לילך 15 נתניה", years_back=1) == []
+
+        assert mock_street.call_args.args[0] == "exact-lilach-15"
+
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_neighborhood_deals", return_value=[])
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_street_deals", return_value=[])
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_deals_by_radius")
+    @patch("nadlan_mcp.govmap.client.GovmapClient.autocomplete_address")
+    def test_find_recent_deals_prefers_active_polygon_when_metadata_has_no_address(
+        self, mock_autocomplete, mock_radius, mock_street, _mock_neighborhood
+    ):
+        """Neighborhood searches query high-activity polygons before arbitrary ties."""
+        mock_autocomplete.return_value = AutocompleteResponse(
+            resultsCount=1,
+            results=[
+                AutocompleteResult(
+                    text="\u05ea\u05dc\u05de\u05d9 \u05de\u05e0\u05e9\u05d4 \u05d1\u05d0\u05e8 \u05d9\u05e2\u05e7\u05d1",
+                    id="neighborhood-1",
+                    type="neighborhood",
+                    coordinates=CoordinatePoint(longitude=3879290.2, latitude=3756131.4),
+                )
+            ],
+        )
+        mock_radius.return_value = [
+            {"polygon_id": "low-activity", "dealscount": "2"},
+            {"polygon_id": "high-activity", "dealscount": "443"},
+        ]
+
+        client = GovmapClient(GovmapConfig(max_polygons_to_query=1))
+        assert (
+            client.find_recent_deals_for_address(
+                "\u05ea\u05dc\u05de\u05d9 \u05de\u05e0\u05e9\u05d4 \u05d1\u05d0\u05e8 \u05d9\u05e2\u05e7\u05d1",
+                years_back=5,
+            )
+            == []
+        )
+
+        assert mock_street.call_args.args[0] == "high-activity"
+
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_neighborhood_deals", return_value=[])
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_street_deals")
+    @patch("nadlan_mcp.govmap.client.GovmapClient.get_deals_by_radius")
+    @patch("nadlan_mcp.govmap.client.GovmapClient.autocomplete_address")
+    def test_find_recent_deals_returns_five_newest_same_building_deals(
+        self, mock_autocomplete, mock_radius, mock_street, _mock_neighborhood
+    ):
+        """The address flow returns the requested five newest deals of the exact building."""
+        mock_autocomplete.return_value = AutocompleteResponse(
+            resultsCount=1,
+            results=[
+                AutocompleteResult(
+                    text="\u05d4\u05d4\u05d2\u05e0\u05d4 3 \u05d2\u05d1\u05e2\u05ea\u05d9\u05d9\u05dd",
+                    id="address-1",
+                    type="address",
+                    coordinates=CoordinatePoint(longitude=3878651.6, latitude=3799025.6),
+                )
+            ],
+        )
+        mock_radius.return_value = [
+            {
+                "polygon_id": "exact-hahagana-3",
+                "streetNameHeb": "\u05d4\u05d4\u05d2\u05e0\u05d4",
+                "houseNum": "3.0",
+            }
+        ]
+        mock_street.return_value = [
+            Deal(
+                objectid=index,
+                deal_amount=2_000_000 + index,
+                deal_date=deal_date,
+                street_name="\u05d4\u05d4\u05d2\u05e0\u05d4",
+                house_number="3.0",
+            )
+            for index, deal_date in enumerate(
+                [
+                    "2021-01-01",
+                    "2024-01-01",
+                    "2020-01-01",
+                    "2023-01-01",
+                    "2022-01-01",
+                    "2019-01-01",
+                ],
+                start=1,
+            )
+        ]
+
+        client = GovmapClient()
+        result = client.find_recent_deals_for_address(
+            "\u05d4\u05d4\u05d2\u05e0\u05d4 3 \u05d2\u05d1\u05e2\u05ea\u05d9\u05d9\u05dd",
+            years_back=10,
+            max_deals=5,
+        )
+
+        assert [str(deal.deal_date) for deal in result] == [
+            "2024-01-01",
+            "2023-01-01",
+            "2022-01-01",
+            "2021-01-01",
+            "2020-01-01",
+        ]
+        assert all(deal.deal_source == "same_building" for deal in result)
+        assert mock_street.call_args.kwargs["limit"] >= 100
 
     @patch("requests.Session")
     def test_http_error_handling(self, mock_session_class):

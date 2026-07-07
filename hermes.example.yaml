@@ -1,0 +1,25 @@
+# Copy this server entry into ~/.hermes/config.yaml and replace the two
+# absolute Windows paths with the paths on the machine running Hermes.
+#
+# Hermes will discover these MCP tools as mcp_nadlan_<tool_name>.
+mcp_servers:
+  nadlan:
+    command: "C:\\absolute\\path\\to\\nadlan-mcp\\venv\\Scripts\\python.exe"
+    args:
+      - "C:\\absolute\\path\\to\\nadlan-mcp\\run_fastmcp_server.py"
+    enabled: true
+    connect_timeout: 15
+    timeout: 60
+    # The Govmap client is synchronous and rate-limited per process.
+    supports_parallel_tool_calls: false
+    tools:
+      include:
+        - autocomplete_address
+        - find_recent_deals_for_address
+        - get_neighborhood_deals
+        - analyze_market_trends
+        - compare_addresses
+        - get_valuation_comparables
+        - get_deal_statistics
+      prompts: false
+      resources: false

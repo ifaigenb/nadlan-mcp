@@ -91,6 +91,12 @@ class TestValidateCoordinates:
         assert result == (180000.0, 650000.0)
         assert all(isinstance(x, float) for x in result)
 
+    def test_govmap_search_projection_is_accepted_without_warning(self, caplog):
+        """Coordinates returned by Govmap autocomplete are a supported projection."""
+        point = (3878651.6, 3799025.6)
+        assert validate_coordinates(point) == point
+        assert "outside known Govmap Israel bounds" not in caplog.text
+
     def test_wrong_number_of_coordinates_raises_error(self):
         """Test tuple with wrong number of elements raises ValueError."""
         with pytest.raises(ValueError, match="Point must be a tuple of"):

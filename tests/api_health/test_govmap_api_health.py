@@ -94,10 +94,15 @@ class TestDealsAPIHealth:
         polygon_id = polygons[0].get("polygon_id")
         assert polygon_id is not None, "Polygon has no ID"
 
-        deals = client.get_street_deals(polygon_id, limit=10)
+        deals = client.get_street_deals(polygon_id, limit=5)
 
-        # Verify deals structure
+        # Verify the public endpoint and our client contract: at most the requested
+        # five deals, ordered newest first.
         assert isinstance(deals, list)
+        assert len(deals) <= 5
+        assert [deal.deal_date for deal in deals] == sorted(
+            (deal.deal_date for deal in deals), reverse=True
+        )
         if len(deals) > 0:
             deal = deals[0]
             assert isinstance(deal, Deal)

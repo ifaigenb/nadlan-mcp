@@ -23,7 +23,7 @@ echo "✅ Linting passed"
 echo ""
 
 echo "3️⃣ Running tests..."
-pytest tests/ -m "not api_health" -q
+pytest tests/ -m "not integration and not api_health" -q
 echo "✅ Tests passed"
 echo ""
 

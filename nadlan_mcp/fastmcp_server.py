@@ -28,6 +28,11 @@ mcp = FastMCP("nadlan-mcp")
 # Initialize the Govmap client
 client = GovmapClient()
 
+DEAL_TYPE_FILTER_NOTICE = (
+    "Govmap's public detail endpoint currently fails when a deal-type filter is sent; "
+    "this response includes all deal types."
+)
+
 
 def conditional_tool(config_flag: str):
     """
@@ -238,7 +243,7 @@ def get_street_deals(polygon_id: str, limit: int = 100, deal_type: int = 2) -> s
     Args:
         polygon_id: The polygon ID of the street/area
         limit: Maximum number of deals to return (default: 100)
-        deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+        deal_type: Requested deal type (not currently applied by Govmap; see response metadata)
 
     Returns:
         JSON string containing recent real estate deals for the street
@@ -248,13 +253,7 @@ def get_street_deals(polygon_id: str, limit: int = 100, deal_type: int = 2) -> s
         deals = client.get_street_deals(polygon_id, limit, deal_type=deal_type)
 
         if not deals:
-            deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
-            return f"No {deal_type_desc} deals found for polygon ID {polygon_id}"
-
-        # Add deal type metadata
-        for deal in deals:
-            deal.deal_type = deal_type
-            deal.deal_type_description = "first_hand_new" if deal_type == 1 else "second_hand_used"
+            return f"No deals found for polygon ID {polygon_id}"
 
         # Calculate basic statistics using computed fields from models
         price_per_sqm_values = [deal.price_per_sqm for deal in deals if deal.price_per_sqm]
@@ -269,13 +268,13 @@ def get_street_deals(polygon_id: str, limit: int = 100, deal_type: int = 2) -> s
                 "max_price_per_sqm": round(max(price_per_sqm_values), 0),
             }
 
-        deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
         return json.dumps(
             {
                 "total_deals": len(deals),
                 "polygon_id": polygon_id,
-                "deal_type": deal_type,
-                "deal_type_description": deal_type_desc,
+                "deal_type_requested": deal_type,
+                "deal_type_filter_applied": False,
+                "data_notice": DEAL_TYPE_FILTER_NOTICE,
                 "market_statistics": stats,
                 "deals": strip_bloat_fields(deals, lang="he"),
             },
@@ -306,7 +305,7 @@ def find_recent_deals_for_address(
                       Deals beyond this radius are filtered out, EXCEPT same-building deals
                       which are always included regardless of distance.
         max_deals: Maximum number of deals to return (default: 100, provides good context for LLM analysis)
-        deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+        deal_type: Requested deal type (not currently applied by Govmap; see response metadata)
         lang: Language for text values ("he" for Hebrew [default], "en" for English)
 
     Returns:
@@ -332,10 +331,6 @@ def find_recent_deals_for_address(
         deals = client.find_recent_deals_for_address(
             address, years_back, radius_meters, max_deals, deal_type
         )
-
-        if not deals:
-            deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
-            return f"No {deal_type_desc} deals found for address '{address}'"
 
         # Calculate comprehensive statistics using model attributes
         prices = [deal.deal_amount for deal in deals if deal.deal_amount]
@@ -398,14 +393,14 @@ def find_recent_deals_for_address(
                 else 0,
             }
 
-        deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
         search_params = {
             "address": address,
             "years_back": years_back,
             "radius_meters": radius_meters,
             "max_deals": max_deals,
-            "deal_type": deal_type,
-            "deal_type_description": deal_type_desc,
+            "deal_type_requested": deal_type,
+            "deal_type_filter_applied": False,
+            "data_notice": DEAL_TYPE_FILTER_NOTICE,
         }
         if search_coords:
             search_params["search_coordinates"] = search_coords
@@ -422,7 +417,24 @@ def find_recent_deals_for_address(
 
     except Exception as e:
         logger.error(f"Error in find_recent_deals_for_address: {e}", exc_info=True)
-        return f"Error analyzing address: {str(e)}"
+        return json.dumps(
+            {
+                "error": {"message": str(e), "type": type(e).__name__},
+                "search_parameters": {
+                    "address": address,
+                    "years_back": years_back,
+                    "radius_meters": radius_meters,
+                    "max_deals": max_deals,
+                    "deal_type_requested": deal_type,
+                    "deal_type_filter_applied": False,
+                    "data_notice": DEAL_TYPE_FILTER_NOTICE,
+                },
+                "market_statistics": None,
+                "deals": [],
+            },
+            ensure_ascii=False,
+            indent=None,
+        )
 
 
 @conditional_tool("tool_get_neighborhood_deals_enabled")
@@ -434,7 +446,7 @@ def get_neighborhood_deals(
     Args:
         polygon_id: The polygon ID of the neighborhood
         limit: Maximum number of deals to return (default: 100)
-        deal_type: Deal type filter (1=first hand/new, 2=second hand/used, default: 2)
+        deal_type: Requested deal type (not currently applied by Govmap; see response metadata)
         lang: Language for text values ("he" for Hebrew [default], "en" for English)
 
     Returns:
@@ -445,13 +457,7 @@ def get_neighborhood_deals(
         deals = client.get_neighborhood_deals(polygon_id, limit, deal_type=deal_type)
 
         if not deals:
-            deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
-            return f"No {deal_type_desc} deals found for polygon ID {polygon_id}"
-
-        # Add deal type metadata
-        for deal in deals:
-            deal.deal_type = deal_type
-            deal.deal_type_description = "first_hand_new" if deal_type == 1 else "second_hand_used"
+            return f"No deals found for polygon ID {polygon_id}"
 
         # Calculate basic statistics using computed fields from models
         price_per_sqm_values = [deal.price_per_sqm for deal in deals if deal.price_per_sqm]
@@ -466,13 +472,13 @@ def get_neighborhood_deals(
                 "max_price_per_sqm": round(max(price_per_sqm_values), 0),
             }
 
-        deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
         return json.dumps(
             {
                 "total_deals": len(deals),
                 "polygon_id": polygon_id,
-                "deal_type": deal_type,
-                "deal_type_description": deal_type_desc,
+                "deal_type_requested": deal_type,
+                "deal_type_filter_applied": False,
+                "data_notice": DEAL_TYPE_FILTER_NOTICE,
                 "market_statistics": stats,
                 "deals": strip_bloat_fields(deals, lang=lang),
             },
@@ -530,8 +536,7 @@ def analyze_market_trends(
         )
 
         if not deals:
-            deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
-            return f"No {deal_type_desc} deals found for comprehensive market analysis near '{address}'"
+            return f"No deals found for comprehensive market analysis near '{address}'"
 
         # Efficient analysis with reduced complexity
         from collections import defaultdict
@@ -663,8 +668,6 @@ def analyze_market_trends(
                     "last_year_avg_price_per_sqm": last_year["avg_price_per_sqm"],
                 }
 
-        deal_type_desc = "first hand (new)" if deal_type == 1 else "second hand (used)"
-
         # Return summarized analysis (NO raw deals to save tokens)
         # Normalize structure with standard market_statistics while keeping tool-specific analysis
         analysis_params = {
@@ -672,8 +675,9 @@ def analyze_market_trends(
             "years_analyzed": years_back,
             "radius_meters": radius_meters,
             "deals_analyzed": len(deals),
-            "deal_type": deal_type,
-            "deal_type_description": deal_type_desc,
+            "deal_type_requested": deal_type,
+            "deal_type_filter_applied": False,
+            "data_notice": DEAL_TYPE_FILTER_NOTICE,
         }
         if search_coords:
             analysis_params["search_coordinates"] = search_coords

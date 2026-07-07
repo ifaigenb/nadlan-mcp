@@ -255,14 +255,29 @@ class TestFindRecentDealsForAddress:
 
     @patch("nadlan_mcp.fastmcp_server.client")
     def test_find_deals_no_results(self, mock_client):
-        """Test deal finding with no results."""
+        """Test deal finding with no results preserves the documented JSON response."""
+        mock_client.autocomplete_address.return_value = self._mock_autocomplete()
         mock_client.find_recent_deals_for_address.return_value = []
 
         result = fastmcp_server.find_recent_deals_for_address("nonexistent address", 2, 100, 100)
+        parsed = json.loads(result)
 
-        # When no deals, returns a text message, not JSON
-        assert "No second hand (used) deals found" in result
-        assert "nonexistent address" in result
+        assert parsed["search_parameters"]["address"] == "nonexistent address"
+        assert parsed["market_statistics"]["deal_breakdown"]["total_deals"] == 0
+        assert parsed["deals"] == []
+
+    @patch("nadlan_mcp.fastmcp_server.client")
+    def test_find_deals_upstream_error_returns_json(self, mock_client):
+        """Upstream failures keep the tool response parseable and distinguishable from no data."""
+        mock_client.autocomplete_address.return_value = self._mock_autocomplete()
+        mock_client.find_recent_deals_for_address.side_effect = ValueError("Govmap unavailable")
+
+        result = fastmcp_server.find_recent_deals_for_address("test address", 2, 100, 100)
+        parsed = json.loads(result)
+
+        assert parsed["error"] == {"message": "Govmap unavailable", "type": "ValueError"}
+        assert parsed["market_statistics"] is None
+        assert parsed["deals"] == []
 
     @patch("nadlan_mcp.fastmcp_server.client")
     def test_find_deals_strips_bloat(self, mock_client):
@@ -344,7 +359,7 @@ class TestAnalyzeMarketTrends:
         result = fastmcp_server.analyze_market_trends("test", 2, 100)
 
         # When no deals, returns a text message, not JSON
-        assert "No second hand (used) deals found for comprehensive market analysis" in result
+        assert "No deals found for comprehensive market analysis" in result
         assert "test" in result
 
 

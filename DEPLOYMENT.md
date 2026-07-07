@@ -17,7 +17,7 @@ git clone <repository-url>
 cd nadlan-mcp
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install -e .
 ```
 
 ### 2. Verify Installation
@@ -32,7 +32,14 @@ python run_fastmcp_server.py
 
 ## Deployment Options
 
-### Option 1: Claude Desktop (Recommended)
+### Option 1: Hermes (Windows, stdio)
+
+Copy the `nadlan` entry in `hermes.example.yaml` into
+`%USERPROFILE%\\.hermes\\config.yaml`. Replace both absolute paths with paths
+on the machine that runs Hermes. Hermes will expose the tools as
+`mcp_nadlan_<tool_name>`.
+
+### Option 2: Claude Desktop
 
 Add to your Claude Desktop MCP configuration file:
 
@@ -55,7 +62,7 @@ Add to your Claude Desktop MCP configuration file:
 
 Restart Claude Desktop to load the server.
 
-### Option 2: Custom MCP Client
+### Option 3: Custom MCP Client
 
 Use stdio transport to connect:
 
@@ -82,7 +89,7 @@ async def main():
 asyncio.run(main())
 ```
 
-### Option 3: Direct Python Usage
+### Option 4: Direct Python Usage
 
 Use as a library without MCP:
 
@@ -318,7 +325,7 @@ logging.basicConfig(level=logging.DEBUG)
 **Solution:**
 ```bash
 # Ensure all dependencies installed
-pip install -r requirements.txt
+pip install -e .
 
 # Verify Python version
 python --version  # Should be 3.10+
@@ -397,7 +404,7 @@ logging.basicConfig(
 cd nadlan-mcp
 git pull
 source venv/bin/activate
-pip install -r requirements.txt --upgrade
+pip install -e . --upgrade
 ```
 
 Restart your MCP client to load the updated server.

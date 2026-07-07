@@ -108,14 +108,35 @@ def is_same_building(search_address: str, deal_address: str) -> bool:
     search_street, search_number = extract_address_parts(search_address)
     deal_street, deal_number = extract_address_parts(deal_address)
 
-    # Same street and same number = same building
+    def normalize_house_number(number: str) -> str:
+        """Normalize Govmap's numeric house format (for example, ``15.0``)."""
+        return re.sub(r"\.0$", "", number)
+
+    def normalize_street_name(street: str) -> str:
+        """Normalize a leading Hebrew definite article for address matching."""
+        parts = street.split()
+        if parts and len(parts[0]) > 1 and parts[0].startswith("ה"):
+            parts[0] = parts[0][1:]
+        return " ".join(parts)
+
+    search_street = normalize_street_name(search_street)
+    deal_street = normalize_street_name(deal_street)
+    search_number = normalize_house_number(search_number)
+    deal_number = normalize_house_number(deal_number)
+
+    # Same number and compatible street name = same building. The search
+    # address can include a locality while Govmap supplies just the street.
     if (
         search_street
         and deal_street
         and search_number
         and deal_number
-        and search_street == deal_street
         and search_number == deal_number
+        and (
+            search_street == deal_street
+            or search_street in deal_street
+            or deal_street in search_street
+        )
     ):
         return True
 
