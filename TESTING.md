@@ -134,7 +134,7 @@ Configured in `pytest.ini`:
 ### PR Checks (~12s)
 ```bash
 # Run fast tests only (excludes API health and comprehensive E2E)
-pytest tests/ -m "not api_health" --ignore=tests/e2e/test_mcp_tools_comprehensive.py
+pytest tests/ -m "not integration and not api_health"
 ```
 
 ### Nightly Build (~6min)

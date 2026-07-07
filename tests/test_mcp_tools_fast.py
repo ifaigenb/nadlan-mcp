@@ -157,18 +157,20 @@ class TestMCPToolsFast:
         assert "No" in result or "found" in result.lower()
 
     @patch("nadlan_mcp.fastmcp_server.client")
-    def test_deal_type_filtering(self, mock_client, mock_street_deals_data):
-        """Test that deal_type parameter is passed correctly."""
+    def test_deal_type_request_is_reported_as_unavailable(
+        self, mock_client, mock_street_deals_data
+    ):
+        """Govmap's failed filter is surfaced instead of falsely labelling every deal."""
         if not get_config().tool_get_street_deals_enabled:
             pytest.skip("get_street_deals tool is disabled")
 
         mock_client.get_street_deals.return_value = mock_street_deals_data
 
-        # Test with deal_type=1 (first hand)
+        # The request is forwarded for validation/metadata, but the client must not
+        # claim that Govmap applied it.
         result = get_street_deals("52385050", limit=100, deal_type=1)
         data = json.loads(result)
 
-        # Verify client was called with correct deal_type
         mock_client.get_street_deals.assert_called_once_with("52385050", 100, deal_type=1)
-        assert "deal_type" in data
-        assert data["deal_type"] == 1
+        assert data["deal_type_requested"] == 1
+        assert data["deal_type_filter_applied"] is False

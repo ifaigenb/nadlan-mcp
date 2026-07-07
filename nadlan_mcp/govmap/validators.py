@@ -54,15 +54,14 @@ def validate_coordinates(point: Tuple[float, float]) -> Tuple[float, float]:
     except (TypeError, ValueError):
         raise ValueError("Coordinates must be numeric values")
 
-    # Basic validation for Israeli coordinates (ITM projection)
-    # ITM bounds for Israel: X (longitude) ~150,000-300,000, Y (latitude) ~3,500,000-4,000,000
-    if not (150000 <= lon <= 300000):  # ITM longitude bounds for Israel
+    # Govmap returns Israel Grid coordinates in two formats across its APIs:
+    # traditional ITM (roughly X=150k-300k, Y=500k-800k) and the public
+    # search-service projection (both axes roughly 3.5m-4.0m).
+    traditional_itm = 150000 <= lon <= 300000 and 500000 <= lat <= 800000
+    govmap_search_projection = 3500000 <= lon <= 4000000 and 3500000 <= lat <= 4000000
+    if not (traditional_itm or govmap_search_projection):
         logger.warning(
-            f"Longitude {lon} appears to be outside Israeli ITM bounds (150,000-300,000)"
-        )
-    if not (3500000 <= lat <= 4000000):  # ITM latitude bounds for Israel
-        logger.warning(
-            f"Latitude {lat} appears to be outside Israeli ITM bounds (3,500,000-4,000,000)"
+            f"Coordinates ({lon}, {lat}) appear to be outside known Govmap Israel bounds"
         )
 
     return (lon, lat)

@@ -18,15 +18,15 @@ RUN apt-get update && \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy package files for better layer caching
+# Copy package metadata and source before installation. Setuptools needs the
+# package directory to build the project in a clean container.
 COPY pyproject.toml .
 COPY README.md .
+COPY nadlan_mcp/ ./nadlan_mcp/
 
 # Install Python dependencies
 RUN pip install --no-cache-dir .
 
-# Copy application code
-COPY nadlan_mcp/ ./nadlan_mcp/
 COPY run_http_server.py .
 
 # Create non-root user for security

@@ -29,7 +29,7 @@ This project provides a comprehensive Python interface to the Israeli government
 
 ### Prerequisites
 
-- Python 3.7 or higher
+- Python 3.10 or higher
 - pip package manager
 
 ### Setup Instructions
@@ -71,45 +71,23 @@ This project provides a comprehensive Python interface to the Israeli government
 
 The project includes an MCP (Model Context Protocol) server that allows AI agents to access Israeli real estate data. The server provides multiple deployment options:
 
-#### 1. FastMCP Server (Recommended)
-
-**NEW: Using FastMCP for better compatibility and reliability**
+#### 1. MCP stdio server (recommended for local agents)
 
 ```bash
 python run_fastmcp_server.py
 ```
 
-This starts the FastMCP server which resolves compatibility issues with the standard MCP library.
+This starts the server over standard input/output, which is the preferred transport for locally installed MCP clients.
 
-#### 2. Interactive Demo Server
-
-For testing and demonstration purposes:
-
-```bash
-python simple_mcp_server.py
-```
-
-This runs an interactive demo where you can test the tools directly in the terminal.
-
-#### 3. Alternative: Interactive Demo
-
-For testing and demonstrations:
-
-```bash
-python simple_mcp_server.py
-```
-
-This runs an interactive demo where you can test the tools directly in the terminal.
-
-#### 4. Direct Server Module
+#### 2. Direct server module
 
 You can also run the server directly:
 
 ```bash
-python -m nadlan_mcp.simple_fastmcp_server
+python -m nadlan_mcp.fastmcp_server
 ```
 
-#### 5. HTTP Server (For Cloud Deployment)
+#### 3. HTTP Server (For Cloud Deployment)
 
 **NEW: HTTP transport for deploying to Render, Railway, Docker, and other cloud platforms**
 
@@ -170,6 +148,19 @@ Add to your MCP client configuration:
 ```
 
 
+
+#### Hermes Agent (Windows, stdio)
+
+Hermes can use this project directly as an MCP server; a separate Hermes skill
+is not required. Copy the `nadlan` entry from `hermes.example.yaml` into
+`%USERPROFILE%\\.hermes\\config.yaml`, replacing both example paths with
+absolute paths to this checkout and its virtual environment. Hermes exposes
+the tools with names such as `mcp_nadlan_find_recent_deals_for_address`.
+
+The example exposes only high-level, validated tools and disables parallel tool
+calls because Govmap requests are synchronous and rate-limited per process.
+The server needs no API key or local database, but the machine running Hermes
+must have internet access to the public Govmap service.
 
 **For development with stdio transport (FastMCP):**
 
@@ -545,12 +536,11 @@ Nadlan-MCP has comprehensive test coverage with 304 tests achieving 84% code cov
 ### Running Tests
 
 ```bash
-# Run all fast tests (default - excludes API health checks)
-pytest tests/ -m "not api_health"
-# Result: 303 passed, 1 skipped in ~12s
+# Run the local test suite (excludes external Govmap calls)
+pytest tests/ -m "not integration and not api_health"
 
 # Run with coverage report
-pytest tests/ -m "not api_health" --cov=nadlan_mcp --cov-report=term-missing
+pytest tests/ -m "not integration and not api_health" --cov=nadlan_mcp --cov-report=term-missing
 
 # Run API health checks (weekly monitoring)
 pytest -m api_health -v
